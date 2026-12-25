@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Play, Plus, Workflow as WorkflowIcon } from "lucide-react";
+import { Loader2, Play, Plus, Trash2, Workflow as WorkflowIcon } from "lucide-react";
 import {
   DevFixtureBanner,
   EmptyState,
@@ -46,6 +46,7 @@ export default function AutomationsPage() {
   const [description, setDescription] = React.useState("");
   const [trigger, setTrigger] = React.useState("Schedule: Daily 08:00");
   const [action, setAction] = React.useState("Generate AI Briefing & Notify");
+  const [runningId, setRunningId] = React.useState<string | null>(null);
 
   const loadAll = React.useCallback(async () => {
     setLoading(true);
@@ -95,9 +96,22 @@ export default function AutomationsPage() {
   };
 
   const handleRunNow = async (id: string) => {
+    if (runningId) return;
+    setRunningId(id);
     try {
       const log = await workflowsApi.runNow(id);
       setLogs((prev) => [log, ...prev]);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setRunningId(null);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await workflowsApi.delete(id);
+      setWorkflows((prev) => prev.filter((w) => w.id !== id));
     } catch (err) {
       setError(err);
     }
@@ -236,14 +250,29 @@ export default function AutomationsPage() {
                           ? `Last ${formatRelativeTime(wf.lastRunAt)}`
                           : "Never run"}
                       </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void handleRunNow(wf.id)}
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        Run Now
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={runningId === wf.id}
+                          onClick={() => void handleRunNow(wf.id)}
+                        >
+                          {runningId === wf.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                          Run Now
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => void handleDelete(wf.id)}
+                          aria-label={`Delete ${wf.name}`}
+                        >
+                          <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
+                        </Button>
+                      </div>
                     </div>
                   </CardContent>
                 </Card>

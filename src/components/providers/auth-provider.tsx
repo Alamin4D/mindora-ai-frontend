@@ -1,7 +1,12 @@
 "use client";
 import * as React from "react";
 import { authApi } from "@/lib/api/endpoints";
-import { getStoredToken, setStoredToken } from "@/lib/api/client";
+import {
+  getStoredRefreshToken,
+  getStoredToken,
+  setStoredRefreshToken,
+  setStoredToken,
+} from "@/lib/api/client";
 import type { User } from "@/lib/api/types";
 
 interface AuthContextValue {
@@ -9,7 +14,7 @@ interface AuthContextValue {
   isLoading: boolean;
   isAuthenticated: boolean;
   refreshUser: () => Promise<void>;
-  setSession: (token: string, user: User) => void;
+  setSession: (token: string, user: User, refreshToken?: string) => void;
   logout: () => Promise<void>;
 }
 
@@ -58,7 +63,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (active) setUser(profile);
       })
       .catch(() => {
-        if (active) setUser(null);
+        if (active) {
+          if (!getStoredRefreshToken()) {
+            setStoredToken(null);
+          }
+          setUser(null);
+        }
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -69,10 +79,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const setSession = React.useCallback((token: string, nextUser: User) => {
-    setStoredToken(token);
-    setUser(nextUser);
-  }, []);
+  const setSession = React.useCallback(
+    (token: string, nextUser: User, refreshToken?: string) => {
+      setStoredToken(token);
+      if (refreshToken) {
+        setStoredRefreshToken(refreshToken);
+      }
+      setUser(nextUser);
+    },
+    []
+  );
 
   const logout = React.useCallback(async () => {
     try {
@@ -81,6 +97,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Clear local session even if backend logout fails
     } finally {
       setStoredToken(null);
+      setStoredRefreshToken(null);
       setUser(null);
     }
   }, []);

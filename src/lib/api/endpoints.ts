@@ -16,6 +16,7 @@ import type {
   GenerateStudyPayload,
   GeneratedContent,
   GoalItem,
+  InterviewSession,
   LoginRequest,
   NotificationItem,
   NotificationPreferences,
@@ -23,10 +24,13 @@ import type {
   ProductivityMetrics,
   ProjectItem,
   QuizQuestion,
+  RagQueryRequest,
+  RagQueryResponse,
   RegisterRequest,
   ResumeAnalysis,
   ResumeAnalysisRequest,
   SendMessageRequest,
+  StartInterviewPayload,
   StreamChunk,
   StudyDeck,
   TaskItem,
@@ -166,10 +170,67 @@ export const documentsApi = {
       `/documents/search?q=${encodeURIComponent(query)}`
     ),
 
+  queryRag: (payload: RagQueryRequest) =>
+    apiClient.request<RagQueryResponse>("/documents/query", {
+      method: "POST",
+      body: payload,
+    }),
+
   delete: (documentId: string) =>
     apiClient.request<void>(`/documents/${documentId}`, {
       method: "DELETE",
     }),
+};
+
+export const interviewsApi = {
+  list: async () => {
+    const res = await apiClient.request<{ data: InterviewSession[] }>(
+      "/interviews"
+    );
+    return res.data;
+  },
+
+  start: async (payload: StartInterviewPayload) => {
+    const res = await apiClient.request<{ data: InterviewSession }>(
+      "/interviews",
+      {
+        method: "POST",
+        body: payload,
+      }
+    );
+    return res.data;
+  },
+
+  getById: async (id: string) => {
+    const res = await apiClient.request<{ data: InterviewSession }>(
+      `/interviews/${id}`
+    );
+    return res.data;
+  },
+
+  submitAnswer: async (
+    id: string,
+    payload: { turnId?: string; answer: string; totalQuestions?: number }
+  ) => {
+    const res = await apiClient.request<{ data: InterviewSession }>(
+      `/interviews/${id}/answer`,
+      {
+        method: "POST",
+        body: payload,
+      }
+    );
+    return res.data;
+  },
+
+  complete: async (id: string) => {
+    const res = await apiClient.request<{ data: InterviewSession }>(
+      `/interviews/${id}/complete`,
+      {
+        method: "POST",
+      }
+    );
+    return res.data;
+  },
 };
 
 export const studyApi = {
@@ -237,6 +298,14 @@ export const workflowsApi = {
       method: "POST",
     }),
 
+  delete: (workflowId: string) =>
+    apiClient.request<{ deleted: boolean; id: string }>(
+      `/workflows/${workflowId}`,
+      {
+        method: "DELETE",
+      }
+    ),
+
   listLogs: () => apiClient.request<WorkflowRunLog[]>("/workflows/logs"),
 };
 
@@ -252,6 +321,11 @@ export const settingsApi = {
 
   markNotificationRead: (id: string) =>
     apiClient.request<NotificationItem>(`/notifications/${id}/read`, {
+      method: "PATCH",
+    }),
+
+  markAllNotificationsRead: () =>
+    apiClient.request<{ updatedCount: number }>("/notifications/read-all", {
       method: "PATCH",
     }),
 

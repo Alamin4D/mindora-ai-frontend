@@ -57,9 +57,13 @@ export default function RegisterPage() {
         email: values.email,
         password: values.password,
       });
-      console.log("Register response:", res);
-      console.log("Access token:", res.data.tokens.accessToken);
-      setSession(res.data.tokens.accessToken, res.data.user);
+      const token = res.accessToken ?? res.data?.tokens?.accessToken;
+      const refresh = res.refreshToken ?? res.data?.tokens?.refreshToken;
+      const registeredUser = res.user ?? res.data?.user;
+      if (!token || !registeredUser) {
+        throw new Error("Invalid registration response from server.");
+      }
+      setSession(token, registeredUser, refresh);
       router.push("/onboarding");
     } catch (err) {
       setServerError(

@@ -36,10 +36,18 @@ export interface RegisterRequest {
 }
 
 export interface AuthResponse {
-  data: any;
   accessToken: string;
+  refreshToken?: string;
   tokenType: string;
   user: User;
+  data?: {
+    user?: User;
+    tokens?: {
+      accessToken: string;
+      refreshToken?: string;
+      expiresIn?: string;
+    };
+  };
 }
 
 export interface OnboardingPayload {
@@ -197,6 +205,50 @@ export interface ResumeAnalysis {
   analyzedAt: string;
 }
 
+// --- AI Mock Interviews -----------------------------------------------------
+
+export type InterviewDifficulty = "JUNIOR" | "MID" | "SENIOR" | "STAFF";
+
+export interface InterviewTurn {
+  id: string;
+  sessionId: string;
+  questionIndex: number;
+  question: string;
+  userAnswer?: string | null;
+  aiFeedback?: {
+    strengths?: string[];
+    improvements?: string[];
+    summary?: string;
+  } | null;
+  score?: number | null;
+  createdAt: string;
+}
+
+export interface InterviewSession {
+  id: string;
+  jobRole: string;
+  company?: string | null;
+  difficulty: InterviewDifficulty;
+  focusAreas: string[];
+  status: "IN_PROGRESS" | "COMPLETED";
+  overallScore?: number | null;
+  overallFeedback?: {
+    summary?: string;
+    strengths?: string[];
+    improvements?: string[];
+  } | null;
+  turns: InterviewTurn[];
+  createdAt: string;
+}
+
+export interface StartInterviewPayload {
+  jobRole: string;
+  company?: string;
+  difficulty?: InterviewDifficulty;
+  focusAreas?: string[];
+  totalQuestions?: number;
+}
+
 // --- Document Library & AI Search -------------------------------------------
 
 export interface DocumentItem {
@@ -206,6 +258,8 @@ export interface DocumentItem {
   sizeBytes: number;
   tags: string[];
   summary?: string;
+  status?: "PROCESSING" | "READY" | "FAILED";
+  chunkCount?: number;
   uploadedAt: string;
 }
 
@@ -215,6 +269,27 @@ export interface DocumentSearchResult {
   snippet: string;
   relevanceScore: number;
   matchedAt: string;
+}
+
+export interface RagCitation {
+  sourceNumber: number;
+  documentId: string;
+  title: string;
+  fileName?: string;
+  chunkIndex: number;
+  similarity: number;
+  excerpt: string;
+}
+
+export interface RagQueryRequest {
+  question: string;
+  documentIds?: string[];
+  topK?: number;
+}
+
+export interface RagQueryResponse {
+  answer: string;
+  citations: RagCitation[];
 }
 
 export interface CreateDocumentPayload {

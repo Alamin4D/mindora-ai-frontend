@@ -1,4 +1,3 @@
-
 "use client";
 
 import * as React from "react";
@@ -6,14 +5,16 @@ import {
   Bot,
   Check,
   Copy,
+  FileText,
   MessageSquarePlus,
+  RefreshCw,
   Send,
   Sparkles,
   Square,
   Trash2,
   User as UserIcon,
 } from "lucide-react";
-
+import { MarkdownContent } from "@/components/shared/markdown-content";
 import {
   EmptyState,
   ErrorState,
@@ -23,11 +24,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { copilotApi } from "@/lib/api/endpoints";
+import { copilotApi, documentsApi } from "@/lib/api/endpoints";
 import type {
   ChatMessage,
   ChatSession,
   CopilotMode,
+  DocumentItem,
 } from "@/lib/api/types";
 import { cn, formatRelativeTime } from "@/lib/utils";
 
@@ -46,115 +48,79 @@ const PROMPT_STARTERS = [
   "Summarize key trade-offs between REST and GraphQL",
 ];
 
-/**
- * Supports:
- * - [...]
- * - { data: [...] }
- * - { data: { sessions: [...] } }
- * - { data: { messages: [...] } }
- * - { sessions: [...] } or { messages: [...] }
- */
-function extractArray<T>(
-  response: unknown,
-  keys: string[]
-): T[] {
-  if (Array.isArray(response)) {
-    return response as T[];
-  }
-
-  if (!response || typeof response !== "object") {
-    return [];
-  }
-
-  const obj = response as Record<string, unknown>;
-
-  for (const key of keys) {
-    if (Array.isArray(obj[key])) {
-      return obj[key] as T[];
-    }
-  }
-
-  if (obj.data !== undefined) {
-    return extractArray<T>(obj.data, keys);
-  }
-
-  return [];
-}
-
 export default function CopilotPage() {
   const [sessions, setSessions] = React.useState<ChatSession[]>([]);
-  const [activeSessionId, setActiveSessionId] =
-    React.useState<string | undefined>();
+  const [documents, setDocuments] = React.useState<DocumentItem[]>([]);
+  const [selectedDocIds, setSelectedDocIds] = React.useState<string[]>([]);
+  const [activeSessionId, setActiveSessionId] = React.useState<string | undefined>();
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
   const [mode, setMode] = React.useState<CopilotMode>("general");
   const [input, setInput] = React.useState("");
+  const [lastPrompt, setLastPrompt] = React.useState<string | null>(null);
   const [isStreaming, setIsStreaming] = React.useState(false);
   const [error, setError] = React.useState<unknown>(null);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
 
   const abortRef = React.useRef<AbortController | null>(null);
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = React.useRef(true);
   const msgCounterRef = React.useRef(0);
 
   const loadSessions = React.useCallback(async () => {
     try {
-      const response: unknown = await copilotApi.listSessions();
-
-      setSessions(
-        extractArray<ChatSession>(response, ["sessions", "items"])
-      );
+      const list = await copilotApi.listSessions();
+      setSessions(list);
     } catch {
-      setSessions([]);
+      // Sessions list is optional if backend is offline; surface error on send
     }
   }, []);
 
   React.useEffect(() => {
     let active = true;
-
     copilotApi
       .listSessions()
-      .then((response: unknown) => {
-        if (active) {
-          setSessions(
-            extractArray<ChatSession>(response, ["sessions", "items"])
-          );
-        }
+      .then((list) => {
+        if (active) setSessions(list);
       })
       .catch(() => {
-        if (active) {
-          setSessions([]);
-        }
+        // Optional on initial load
       });
-
+    documentsApi
+      .list()
+      .then((docs) => {
+        if (active) setDocuments(docs);
+      })
+      .catch(() => {
+        // Optional context docs
+      });
     return () => {
       active = false;
     };
   }, []);
 
   React.useEffect(() => {
-    scrollRef.current?.scrollTo({
-      top: scrollRef.current.scrollHeight,
+    const el = scrollRef.current;
+    if (!el || !shouldAutoScrollRef.current) return;
+    el.scrollTo({
+      top: el.scrollHeight,
       behavior: "smooth",
     });
   }, [messages, isStreaming]);
 
-  React.useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-    };
-  }, []);
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    shouldAutoScrollRef.current = distanceFromBottom < 80;
+  };
 
   const selectSession = async (sessionId: string) => {
     setActiveSessionId(sessionId);
     setError(null);
-
+    shouldAutoScrollRef.current = true;
     try {
-      const response: unknown =
-        await copilotApi.getMessages(sessionId);
-
-      setMessages(
-        extractArray<ChatMessage>(response, ["messages", "items"])
-      );
+      const history = await copilotApi.getMessages(sessionId);
+      setMessages(history);
     } catch (err) {
       setError(err);
     }
@@ -162,8 +128,6 @@ export default function CopilotPage() {
 
   const startNewChat = () => {
     abortRef.current?.abort();
-    abortRef.current = null;
-    setIsStreaming(false);
     setActiveSessionId(undefined);
     setMessages([]);
     setError(null);
@@ -172,9 +136,7 @@ export default function CopilotPage() {
   const handleDeleteSession = async (id: string) => {
     try {
       await copilotApi.deleteSession(id);
-
       setSessions((prev) => prev.filter((s) => s.id !== id));
-
       if (activeSessionId === id) {
         startNewChat();
       }
@@ -183,19 +145,22 @@ export default function CopilotPage() {
     }
   };
 
+  const toggleDocContext = (docId: string) => {
+    setSelectedDocIds((prev) =>
+      prev.includes(docId) ? prev.filter((d) => d !== docId) : [...prev, docId]
+    );
+  };
+
   const handleSend = async (promptOverride?: string) => {
     const text = (promptOverride ?? input).trim();
-
     if (!text || isStreaming) return;
 
     setError(null);
-
-    if (!promptOverride) {
-      setInput("");
-    }
+    setLastPrompt(text);
+    shouldAutoScrollRef.current = true;
+    if (!promptOverride) setInput("");
 
     msgCounterRef.current += 1;
-
     const userMsg: ChatMessage = {
       id: `user-${msgCounterRef.current}`,
       sessionId: activeSessionId ?? "pending",
@@ -205,9 +170,7 @@ export default function CopilotPage() {
     };
 
     msgCounterRef.current += 1;
-
     const assistantId = `assistant-${msgCounterRef.current}`;
-
     const assistantMsg: ChatMessage = {
       id: assistantId,
       sessionId: activeSessionId ?? "pending",
@@ -228,46 +191,36 @@ export default function CopilotPage() {
           sessionId: activeSessionId,
           mode,
           message: text,
+          contextDocumentIds:
+            selectedDocIds.length > 0 ? selectedDocIds : undefined,
         },
         (chunk) => {
           if (chunk.type === "session" && chunk.sessionId) {
             setActiveSessionId(chunk.sessionId);
           } else if (chunk.type === "token" && chunk.content) {
             setMessages((prev) =>
-              prev.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      content: message.content + chunk.content,
-                    }
-                  : message
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, content: m.content + chunk.content }
+                  : m
               )
             );
           } else if (chunk.type === "error") {
-            setError(
-              new Error(chunk.error || "Streaming error from backend")
-            );
+            setError(new Error(chunk.error || "Streaming error from backend"));
           }
         },
         controller.signal
       );
-
       void loadSessions();
     } catch (err) {
-      if (!controller.signal.aborted) {
-        setError(err);
-        setMessages((prev) =>
-          prev.filter(
-            (message) =>
-              message.id !== assistantId || Boolean(message.content)
-          )
-        );
+      setError(err);
+      setMessages((prev) => prev.filter((m) => m.id !== assistantId || m.content));
+      if (!promptOverride) {
+        setInput(text);
       }
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        setIsStreaming(false);
-      }
+      setIsStreaming(false);
+      abortRef.current = null;
     }
   };
 
@@ -275,12 +228,9 @@ export default function CopilotPage() {
     try {
       await navigator.clipboard.writeText(content);
       setCopiedId(id);
-
-      window.setTimeout(() => {
-        setCopiedId((current) => (current === id ? null : current));
-      }, 1500);
+      setTimeout(() => setCopiedId(null), 1500);
     } catch {
-      // Ignore clipboard errors.
+      // Ignore clipboard errors
     }
   };
 
@@ -300,43 +250,40 @@ export default function CopilotPage() {
 
       <div className="grid gap-5 lg:grid-cols-[260px_1fr]">
         {/* Sessions Sidebar */}
-        <Card className="hidden h-[calc(100vh-14rem)] flex-col p-3 lg:flex">
+        <Card className="p-3 h-[calc(100vh-14rem)] hidden lg:flex flex-col">
           <p className="px-2 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Recent Sessions
           </p>
-
-          <div className="mt-2 flex-1 space-y-1 overflow-y-auto">
+          <div className="mt-2 flex-1 overflow-y-auto space-y-1">
             {sessions.length === 0 ? (
               <p className="px-2 py-4 text-xs text-muted-foreground">
                 Your saved Copilot conversations will appear here.
               </p>
             ) : (
-              sessions.map((session) => (
+              sessions.map((s) => (
                 <div
-                  key={session.id}
+                  key={s.id}
                   className={cn(
-                    "group flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-xs transition-colors",
-                    activeSessionId === session.id
-                      ? "bg-primary/10 font-medium text-primary"
-                      : "text-foreground hover:bg-muted"
+                    "group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs transition-colors cursor-pointer",
+                    activeSessionId === s.id
+                      ? "bg-primary/10 text-primary font-medium"
+                      : "hover:bg-muted text-foreground"
                   )}
-                  onClick={() => void selectSession(session.id)}
+                  onClick={() => void selectSession(s.id)}
                 >
                   <div className="min-w-0">
-                    <p className="truncate">{session.title}</p>
+                    <p className="truncate">{s.title}</p>
                     <p className="text-[10px] text-muted-foreground">
-                      {session.mode} ·{" "}
-                      {formatRelativeTime(session.updatedAt)}
+                      {s.mode} · {formatRelativeTime(s.updatedAt)}
                     </p>
                   </div>
-
                   <button
                     type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void handleDeleteSession(session.id);
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleDeleteSession(s.id);
                     }}
-                    className="cursor-pointer p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"
+                    className="opacity-0 group-hover:opacity-100 p-1 text-muted-foreground hover:text-destructive cursor-pointer"
                     aria-label="Delete session"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -348,27 +295,26 @@ export default function CopilotPage() {
         </Card>
 
         {/* Main Chat Area */}
-        <Card className="flex h-[calc(100vh-14rem)] min-h-[500px] flex-col overflow-hidden">
+        <Card className="flex flex-col h-[calc(100vh-14rem)] min-h-[500px] overflow-hidden">
           {/* Mode Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3 bg-muted/30">
             <div className="flex flex-wrap items-center gap-1.5">
-              {MODES.map((item) => (
+              {MODES.map((m) => (
                 <button
-                  key={item.value}
+                  key={m.value}
                   type="button"
-                  onClick={() => setMode(item.value)}
+                  onClick={() => setMode(m.value)}
                   className={cn(
-                    "cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition-colors",
-                    mode === item.value
+                    "rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                    mode === m.value
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:bg-muted"
                   )}
                 >
-                  {item.label}
+                  {m.label}
                 </button>
               ))}
             </div>
-
             {isStreaming && (
               <Badge variant="default" className="animate-pulse">
                 Streaming response...
@@ -376,34 +322,69 @@ export default function CopilotPage() {
             )}
           </div>
 
+          {/* Context Documents Strip */}
+          {documents.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto border-b border-border/60 px-4 py-2 text-xs bg-background/50">
+              <span className="inline-flex items-center gap-1 shrink-0 text-muted-foreground font-medium">
+                <FileText className="h-3.5 w-3.5" />
+                Context:
+              </span>
+              {documents.slice(0, 6).map((doc) => {
+                const active = selectedDocIds.includes(doc.id);
+                return (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onClick={() => toggleDocContext(doc.id)}
+                    className={cn(
+                      "shrink-0 rounded-full border px-2.5 py-0.5 transition-colors cursor-pointer",
+                      active
+                        ? "border-primary bg-primary/10 text-primary font-medium"
+                        : "border-border text-muted-foreground hover:bg-muted"
+                    )}
+                  >
+                    {doc.title}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Messages */}
           <div
             ref={scrollRef}
-            className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6"
+            onScroll={handleScroll}
+            className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5"
           >
             {error != null && (
-              <ErrorState
-                error={error}
-                onRetry={() => setError(null)}
-              />
+              <div className="space-y-2">
+                <ErrorState
+                  error={error}
+                  onRetry={() => {
+                    setError(null);
+                    if (lastPrompt) {
+                      void handleSend(lastPrompt);
+                    }
+                  }}
+                />
+              </div>
             )}
 
             {messages.length === 0 && !error && (
-              <div className="flex h-full flex-col items-center justify-center py-8 text-center">
+              <div className="flex h-full flex-col items-center justify-center text-center py-8">
                 <EmptyState
                   icon={Sparkles}
                   title="How can Mindora Copilot help today?"
                   description="Select a mode above and send a prompt. Responses stream directly from your backend AI service."
-                  className="border-none bg-transparent shadow-none"
+                  className="border-none shadow-none bg-transparent"
                 />
-
-                <div className="mt-2 grid w-full max-w-2xl gap-2 sm:grid-cols-2">
+                <div className="mt-2 grid gap-2 sm:grid-cols-2 max-w-2xl w-full">
                   {PROMPT_STARTERS.map((starter) => (
                     <button
                       key={starter}
                       type="button"
                       onClick={() => void handleSend(starter)}
-                      className="cursor-pointer rounded-xl border border-border bg-background/70 p-3 text-left text-xs font-medium transition-all hover:border-primary/40 hover:bg-accent/50"
+                      className="rounded-xl border border-border bg-background/70 p-3 text-left text-xs font-medium hover:border-primary/40 hover:bg-accent/50 transition-all cursor-pointer"
                     >
                       {starter}
                     </button>
@@ -412,12 +393,11 @@ export default function CopilotPage() {
               </div>
             )}
 
-            {messages.map((message) => {
-              const isUser = message.role === "user";
-
+            {messages.map((msg) => {
+              const isUser = msg.role === "user";
               return (
                 <div
-                  key={message.id}
+                  key={msg.id}
                   className={cn(
                     "flex gap-3",
                     isUser ? "justify-end" : "justify-start"
@@ -431,35 +411,51 @@ export default function CopilotPage() {
 
                   <div
                     className={cn(
-                      "group relative max-w-[82%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm leading-relaxed",
+                      "group relative max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed",
                       isUser
-                        ? "rounded-tr-sm bg-primary text-primary-foreground"
-                        : "rounded-tl-sm border border-border/80 bg-muted/40 text-foreground"
+                        ? "bg-primary text-primary-foreground rounded-tr-sm whitespace-pre-wrap"
+                        : "border border-border/80 bg-muted/40 text-foreground rounded-tl-sm"
                     )}
                   >
-                    {message.content ||
-                      (isStreaming && !isUser ? "Thinking..." : "")}
-
-                    {!isUser && message.content && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopy(message.id, message.content)
-                        }
-                        className="mt-2 inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                      >
-                        {copiedId === message.id ? (
-                          <>
-                            <Check className="h-3 w-3 text-emerald-500" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3 w-3" />
-                            Copy
-                          </>
+                    {isUser ? (
+                      msg.content
+                    ) : msg.content ? (
+                      <MarkdownContent content={msg.content} />
+                    ) : (
+                      <span className="text-muted-foreground animate-pulse">
+                        Thinking...
+                      </span>
+                    )}
+                    {!isUser && msg.content && (
+                      <div className="mt-2 flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(msg.id, msg.content)}
+                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          {copiedId === msg.id ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-500" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                        {lastPrompt && !isStreaming && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSend(lastPrompt)}
+                            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Retry
+                          </button>
                         )}
-                      </button>
+                      </div>
                     )}
                   </div>
 
@@ -474,20 +470,20 @@ export default function CopilotPage() {
           </div>
 
           {/* Composer */}
-          <div className="border-t border-border/70 bg-card p-3 sm:p-4">
+          <div className="border-t border-border/70 p-3 sm:p-4 bg-card">
             <form
-              onSubmit={(event) => {
-                event.preventDefault();
+              onSubmit={(e) => {
+                e.preventDefault();
                 void handleSend();
               }}
               className="flex items-end gap-2"
             >
               <Textarea
                 value={input}
-                onChange={(event) => setInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
                     void handleSend();
                   }
                 }}
@@ -495,7 +491,6 @@ export default function CopilotPage() {
                 className="min-h-[48px] max-h-36 resize-none"
                 rows={1}
               />
-
               {isStreaming ? (
                 <Button
                   type="button"

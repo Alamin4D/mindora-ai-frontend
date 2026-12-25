@@ -4,7 +4,7 @@ import * as React from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Bell, Check, Loader2, Shield, User as UserIcon, Zap } from "lucide-react";
+import { Bell, Check, CheckCheck, Loader2, LogOut, Shield, User as UserIcon, Zap } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import {
   DevFixtureBanner,
@@ -43,7 +43,7 @@ const profileSchema = z.object({
 type ProfileFormValues = z.infer<typeof profileSchema>;
 
 export default function SettingsPage() {
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, logout } = useAuth();
   const [savedMsg, setSavedMsg] = React.useState<string | null>(null);
   const [error, setError] = React.useState<unknown>(null);
   const [notifications, setNotifications] = React.useState<NotificationItem[]>([]);
@@ -140,6 +140,24 @@ export default function SettingsPage() {
     }
   };
 
+  const handleMarkRead = async (id: string) => {
+    try {
+      const updated = await settingsApi.markNotificationRead(id);
+      setNotifications((prev) => prev.map((n) => (n.id === id ? updated : n)));
+    } catch (err) {
+      setError(err);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await settingsApi.markAllNotificationsRead();
+      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    } catch (err) {
+      setError(err);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -225,10 +243,20 @@ export default function SettingsPage() {
                   <Input value={user?.email ?? "—"} disabled />
                 </div>
 
-                <Button type="submit" variant="gradient" disabled={isSubmitting}>
-                  {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  Save Changes
-                </Button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button type="submit" variant="gradient" disabled={isSubmitting}>
+                    {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Save Changes
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void logout()}
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Sign out
+                  </Button>
+                </div>
               </form>
             </CardContent>
           </Card>
@@ -267,8 +295,18 @@ export default function SettingsPage() {
           </Card>
 
           <Card>
-            <CardHeader>
+            <CardHeader className="flex flex-row items-center justify-between">
               <CardTitle>Recent Notifications</CardTitle>
+              {notifications.some((n) => !n.read) && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleMarkAllRead()}
+                >
+                  <CheckCheck className="h-4 w-4" />
+                  Mark all read
+                </Button>
+              )}
             </CardHeader>
             <CardContent>
               {notifications.length === 0 ? (
@@ -282,17 +320,32 @@ export default function SettingsPage() {
                   {notifications.map((n) => (
                     <div
                       key={n.id}
-                      className="flex items-start justify-between rounded-xl border border-border/70 p-3.5"
+                      className="flex items-start justify-between gap-3 rounded-xl border border-border/70 p-3.5"
                     >
-                      <div>
-                        <p className="text-sm font-medium">{n.title}</p>
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-medium">{n.title}</p>
+                          {!n.read && <Badge variant="default">Unread</Badge>}
+                        </div>
                         <p className="text-xs text-muted-foreground">
                           {n.message}
                         </p>
                       </div>
-                      <span className="text-xs text-muted-foreground">
-                        {formatRelativeTime(n.createdAt)}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-xs text-muted-foreground">
+                          {formatRelativeTime(n.createdAt)}
+                        </span>
+                        {!n.read && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => void handleMarkRead(n.id)}
+                          >
+                            Mark read
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

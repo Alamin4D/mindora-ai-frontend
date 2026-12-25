@@ -47,10 +47,15 @@ export default function LoginPage() {
     setServerError(null);
     try {
       const res = await authApi.login(values);
-      setSession(res.data.tokens.accessToken, res.data.user);
-
+      const token = res.accessToken ?? res.data?.tokens?.accessToken;
+      const refresh = res.refreshToken ?? res.data?.tokens?.refreshToken;
+      const loggedInUser = res.user ?? res.data?.user;
+      if (!token || !loggedInUser) {
+        throw new Error("Invalid authentication response from server.");
+      }
+      setSession(token, loggedInUser, refresh);
       router.push(
-        res.data.user.onboardingCompleted ? "/dashboard" : "/onboarding"
+        loggedInUser.onboardingCompleted ? "/dashboard" : "/onboarding"
       );
     } catch (err) {
       setServerError(

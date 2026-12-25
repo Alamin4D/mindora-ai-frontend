@@ -2,6 +2,7 @@ import { env, getApiEndpoint } from "@/lib/env";
 import type { StreamChunk } from "@/lib/api/types";
 
 const TOKEN_STORAGE_KEY = "mindora_access_token";
+const REFRESH_TOKEN_STORAGE_KEY = "mindora_refresh_token";
 
 export class ApiError extends Error {
   status: number;
@@ -47,6 +48,69 @@ export function setStoredToken(token: string | null): void {
   } catch {
     // Ignore storage quota / privacy mode errors
   }
+}
+
+export function getStoredRefreshToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredRefreshToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) {
+      window.localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+let refreshPromise: Promise<string | null> | null = null;
+
+async function tryRefreshAccessToken(): Promise<string | null> {
+  const refreshToken = getStoredRefreshToken();
+  if (!refreshToken) return null;
+
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch(getApiEndpoint("/auth/refresh"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken }),
+        });
+        if (!res.ok) {
+          setStoredToken(null);
+          setStoredRefreshToken(null);
+          return null;
+        }
+        const data = (await res.json()) as {
+          accessToken?: string;
+          refreshToken?: string;
+        };
+        if (data.accessToken) {
+          setStoredToken(data.accessToken);
+          if (data.refreshToken) {
+            setStoredRefreshToken(data.refreshToken);
+          }
+          return data.accessToken;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
 }
 
 interface RequestOptions extends Omit<RequestInit, "body"> {
@@ -121,6 +185,23 @@ export const apiClient = {
       );
     }
 
+    if (response.status === 401 && !skipAuth) {
+      const newToken = await tryRefreshAccessToken();
+      if (newToken) {
+        requestHeaders.set("Authorization", `Bearer ${newToken}`);
+        response = await fetch(url, {
+          ...rest,
+          headers: requestHeaders,
+          body:
+            body === undefined
+              ? undefined
+              : body instanceof FormData
+                ? body
+                : JSON.stringify(body),
+        });
+      }
+    }
+
     if (!response.ok) {
       throw await parseErrorResponse(response);
     }
@@ -173,6 +254,19 @@ export const apiClient = {
           isNetworkError: true,
         }
       );
+    }
+
+    if (response.status === 401) {
+      const newToken = await tryRefreshAccessToken();
+      if (newToken) {
+        headers.set("Authorization", `Bearer ${newToken}`);
+        response = await fetch(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal,
+        });
+      }
     }
 
     if (!response.ok) {
